@@ -10,8 +10,9 @@ import {
   completeSession,
   getSessionDetail,
   recoverQuestions,
+  fetchAvailableModels,
 } from "../api/api";
-import type { Message } from "../types/interview.ts";
+import type { ApiProvider, Message } from "../types/interview.ts";
 import { QuestionType } from "../types/interview";
 import NewsQuestionPush from "./NewsQuestionPush.tsx";
 import type { NewsQuestion } from "../types/interview.ts";
@@ -72,6 +73,8 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
   const setFollowUpLimit = useAuthStore((state) => state.setFollowUpLimit);
   const language = useAuthStore((state) => state.language);
   const setLanguage = useAuthStore((state) => state.setLanguage);
+  const apiProvider = useAuthStore((state) => state.apiProvider);
+  const setApiProvider = useAuthStore((state) => state.setApiProvider);
   const openaiModel = useAuthStore((state) => state.openaiModel);
   const setOpenaiModel = useAuthStore((state) => state.setOpenaiModel);
   const questionCreativity = useAuthStore((state) => state.questionCreativity);
@@ -253,21 +256,17 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
   };
 
   const handleStartInterview = async () => {
-    try {
-      const res = await startInterviewSession({
-        user_id: user_id || 0,
-        position: selectedPosition,
-      });
-      setSessionId(res.session_id);
-      setIsRecoveredSession(false);
-      setInterviewStarted(true);
-      setMessages([]);
-      setCurrentQuestion(null);
-      setAwaitingAnswer(false);
-      setCurrentQuestionNumber(0);
-    } catch (err) {
-      console.error(err);
-    }
+    const res = await startInterviewSession({
+      user_id: user_id || 0,
+      position: selectedPosition,
+    });
+    setSessionId(res.session_id);
+    setIsRecoveredSession(false);
+    setInterviewStarted(true);
+    setMessages([]);
+    setCurrentQuestion(null);
+    setAwaitingAnswer(false);
+    setCurrentQuestionNumber(0);
   };
 
   const handleInterviewComplete = async (sid?: string) => {
@@ -326,52 +325,35 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
     "idle",
   );
 
-  const parseModels = useCallback(
-    (data: { data: { id: string }[] }) => {
-      // Only keep modern GPT families (Responses API compatible)
-      // Exclude fine-tune snapshots (contain ":"), old gpt-3.5/gpt-4-* legacy, and non-chat models
-      const ALLOWED_PREFIXES = ["gpt-5", "gpt-4.1", "gpt-4o", "gpt-4.5", "gpt-4-turbo"];
-      const EXCLUDED_KEYWORDS = ["tts", "transcribe", "audio", "realtime", "search"];
-      const models = data.data
-        .map((m) => m.id)
-        .filter(
-          (id) =>
-            ALLOWED_PREFIXES.some((prefix) => id.startsWith(prefix)) &&
-            !id.includes(":") &&
-            !EXCLUDED_KEYWORDS.some((kw) => id.includes(kw)),
-        )
-        .sort((a, b) => b.localeCompare(a)); // reverse alpha: newest (4.5, 4.1) first
+  const applyAvailableModels = useCallback(
+    (models: string[]) => {
       setAvailableModels(models);
       const firstModel = models[0];
       if (firstModel && !models.includes(openaiModel)) {
         setOpenaiModel(firstModel);
+      } else if (!firstModel) {
+        setOpenaiModel("");
       }
     },
     [openaiModel, setOpenaiModel],
   );
 
   const fetchModels = useCallback(
-    async (key: string) => {
+    async (key: string, provider: ApiProvider) => {
       try {
-        const response = await fetch("https://api.openai.com/v1/models", {
-          headers: { Authorization: `Bearer ${key}` },
-        });
-        if (response.ok) {
-          parseModels(await response.json());
-        } else {
-          setAvailableModels([]);
-          setApiKeyStatus("invalid");
-        }
+        const data = await fetchAvailableModels(key, provider);
+        setApiKeyStatus("valid");
+        applyAvailableModels(data.models);
       } catch {
         setAvailableModels([]);
         setApiKeyStatus("invalid");
       }
     },
-    [parseModels],
+    [applyAvailableModels],
   );
 
-  const validateOpenaiApiKey = useDebounceWithImmediate(
-    async (key: string) => {
+  const validateApiKey = useDebounceWithImmediate(
+    async (key: string, provider: ApiProvider) => {
       if (!key.trim()) {
         setApiKeyStatus("idle");
         setAvailableModels([]);
@@ -380,22 +362,15 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
       }
 
       try {
-        const response = await fetch("https://api.openai.com/v1/models", {
-          headers: { Authorization: `Bearer ${key}` },
-        });
-        if (response.ok) {
-          setApiKeyStatus("valid");
-          parseModels(await response.json());
-        } else {
-          setApiKeyStatus("invalid");
-          setAvailableModels([]);
-        }
+        const data = await fetchAvailableModels(key, provider);
+        setApiKeyStatus("valid");
+        applyAvailableModels(data.models);
       } catch {
         setApiKeyStatus("invalid");
         setAvailableModels([]);
       }
     },
-    5000,
+    1200,
     (key: string) => {
       if (key.trim()) {
         setApiKeyStatus("checking");
@@ -406,23 +381,25 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
   );
 
   useEffect(() => {
-    // Skip validation when restoring from storage on mount
+    // Skip debounce when restoring from storage on mount
     if (apiKeyRestored) {
-      setApiKeyStatus(displayApiKey.trim() ? "valid" : "idle");
       if (displayApiKey.trim()) {
-        fetchModels(displayApiKey);
+        setApiKeyStatus("checking");
+        void fetchModels(displayApiKey, apiProvider);
+      } else {
+        setApiKeyStatus("idle");
       }
       setApiKeyRestored(false);
       return;
     }
     if (displayApiKey.trim()) {
       setApiKeyStatus("checking");
-      validateOpenaiApiKey(displayApiKey);
+      validateApiKey(displayApiKey, apiProvider);
     } else {
       setApiKeyStatus("idle");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [displayApiKey]);
+  }, [displayApiKey, apiProvider]);
 
   const handleApiKeyChange = (value: string) => {
     setDisplayApiKey(value);
@@ -432,7 +409,18 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
       setAvailableModels([]);
       setOpenaiModel("");
     }
-    validateOpenaiApiKey(value);
+    validateApiKey(value, apiProvider);
+  };
+
+  const handleApiProviderChange = (provider: ApiProvider) => {
+    setApiProvider(provider);
+    setAvailableModels([]);
+    setOpenaiModel("");
+    if (displayApiKey.trim()) {
+      setApiKeyStatus("checking");
+    } else {
+      setApiKeyStatus("idle");
+    }
   };
 
   const setupPanel = (
@@ -453,6 +441,8 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
       onQuestionCreativityChange={setQuestionCreativity}
       codeQuestionMode={codeQuestionMode}
       onCodeQuestionModeChange={setCodeQuestionMode}
+      apiProvider={apiProvider}
+      onApiProviderChange={handleApiProviderChange}
       openaiModel={openaiModel}
       onOpenaiModelChange={setOpenaiModel}
       availableModels={availableModels}
@@ -498,6 +488,7 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
           onPresetQuestionUsed={handleNewsQuestionUsed}
           questionType={selectedQuestionType}
           openaiApiKey={displayApiKey}
+          apiProvider={apiProvider}
           questionCountTarget={questionCountTarget}
           currentQuestionNumber={currentQuestionNumber}
           onQuestionNumberIncrement={handleQuestionNumberIncrement}
@@ -533,6 +524,7 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
           isInterviewActive={interviewStarted}
           openaiApiKey={displayApiKey}
           openaiModel={openaiModel}
+          apiProvider={apiProvider}
           compact={collapsed}
         />
       )}
@@ -547,6 +539,7 @@ export default function InterviewTraining({ username, onLogout }: InterviewTrain
             selectedDifficulty={selectedDifficulty}
             openaiApiKey={displayApiKey}
             openaiModel={openaiModel}
+            apiProvider={apiProvider}
             language={language}
             questionCreativity={questionCreativity}
           />

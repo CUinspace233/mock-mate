@@ -9,7 +9,6 @@ from typing import Sequence
 import feedparser  # type: ignore
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
-from openai import AsyncOpenAI
 from sqlalchemy import and_, delete, desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +26,7 @@ from database.schemas import (
     QuestionType,
     TrendingQuestionResponse,
 )
+from utility.llm import agenerate_text
 from utility.settings import settings
 
 router = APIRouter()
@@ -240,6 +240,7 @@ async def generate_question_from_news(
     category: NewsCategory,
     openai_api_key: str = "",
     openai_model: str = "gpt-5.4-mini",
+    api_provider: str | None = None,
 ) -> tuple[GeneratedQuestion | None, str, float]:
     """Generate interview question from news item using AI"""
     try:
@@ -281,18 +282,16 @@ async def generate_question_from_news(
         REASONING: [your reasoning here]
         """
 
-        # Use async OpenAI client
-        client = AsyncOpenAI(api_key=openai_api_key) if openai_api_key else AsyncOpenAI()
-        response = await client.responses.create(
+        content = await agenerate_text(
+            api_key=openai_api_key,
+            api_provider=api_provider,
             model=openai_model,
             instructions="You are an expert technical interviewer who creates insightful questions based on current industry news and trends.",
-            input=prompt,
+            prompt=prompt,
             max_output_tokens=300,
             temperature=0.7,
             store=False,
         )
-
-        content = (response.output_text or "").strip()
         logger.info(f"🎯 AI Response: {content[:100]}...")
 
         # Parse the response
@@ -414,6 +413,7 @@ async def fetch_latest_news(
             request.limit,
             request.openai_api_key,
             request.openai_model,
+            request.api_provider,
         )
 
         return FetchNewsResponse(
@@ -435,6 +435,7 @@ async def process_news_and_generate_questions(
     limit: int = 10,
     openai_api_key: str = "",
     openai_model: str = "gpt-5.4-mini",
+    api_provider: str | None = None,
 ):
     """Background task to process news and generate questions"""
     try:
@@ -451,6 +452,7 @@ async def process_news_and_generate_questions(
                     positions=DEFAULT_POSITIONS,
                     openai_api_key=openai_api_key,
                     openai_model=openai_model,
+                    api_provider=api_provider,
                 )
 
         logger.info(f"Generated {total_questions} questions from latest news")
@@ -468,6 +470,7 @@ async def _process_source_config(
     positions: Sequence[str],
     openai_api_key: str = "",
     openai_model: str = "gpt-5.4-mini",
+    api_provider: str | None = None,
 ) -> int:
     """Process a single source configuration and persist generated questions."""
     source = await _get_or_create_source(db, category, source_config)
@@ -489,7 +492,7 @@ async def _process_source_config(
     await db.flush()
 
     generated_results = await _generate_questions_for_news_items(
-        fresh_news_items, positions, category, openai_api_key, openai_model
+        fresh_news_items, positions, category, openai_api_key, openai_model, api_provider
     )
 
     pending_relations: list[
@@ -617,6 +620,7 @@ async def _generate_questions_for_news_items(
     category: NewsCategory,
     openai_api_key: str = "",
     openai_model: str = "gpt-5.4-mini",
+    api_provider: str | None = None,
 ) -> list[GeneratedNewsQuestionResult]:
     """Generate questions for all news items and return valid results."""
     if not news_items:
@@ -630,7 +634,7 @@ async def _generate_questions_for_news_items(
 
     tasks = [
         generate_question_from_news(
-            news_items[index], position, category, openai_api_key, openai_model
+            news_items[index], position, category, openai_api_key, openai_model, api_provider
         )
         for index, position in task_contexts
     ]

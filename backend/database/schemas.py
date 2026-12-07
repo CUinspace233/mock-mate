@@ -55,6 +55,23 @@ class CreativityLevel(str, Enum):
     CREATIVE = "creative"
 
 
+class ApiProvider(str, Enum):
+    OPENAI = "openai"
+    DEEPSEEK = "deepseek"
+    GEMINI = "gemini"
+
+
+class ListModelsRequest(BaseModel):
+    api_key: str
+    api_provider: ApiProvider | None = None
+
+
+class ListModelsResponse(BaseModel):
+    provider: ApiProvider
+    models: list[str]
+
+
+
 # User
 class UserBase(BaseModel):
     username: str
@@ -112,6 +129,7 @@ class GenerateQuestionRequest(BaseModel):
     user_id: int
     openai_api_key: str
     openai_model: str = "gpt-5.4-mini"
+    api_provider: ApiProvider | None = None
     is_last_question: bool = False
     language: str = "en"
     session_id: str | None = None
@@ -164,6 +182,7 @@ class GenerateFollowUpRequest(BaseModel):
     user_id: int
     openai_api_key: str
     openai_model: str = "gpt-5.4-mini"
+    api_provider: ApiProvider | None = None
     language: str = "en"
     session_id: str | None = None
     creativity: CreativityLevel = CreativityLevel.BALANCED
@@ -210,6 +229,7 @@ class ResumeDrillQuestionRequest(BaseModel):
     user_id: int
     openai_api_key: str
     openai_model: str = "gpt-5.4-mini"
+    api_provider: ApiProvider | None = None
     language: str = "en"
     session_id: str | None = None
     creativity: CreativityLevel = CreativityLevel.BALANCED
@@ -230,6 +250,7 @@ class EvaluateFollowUpRequest(BaseModel):
     session_id: str | None = None
     openai_api_key: str
     openai_model: str = "gpt-5.4-mini"
+    api_provider: ApiProvider | None = None
     job_description: str | None = None
 
 
@@ -240,6 +261,7 @@ class EvaluateAnswerRequest(BaseModel):
     session_id: str | None = None
     openai_api_key: str
     openai_model: str = "gpt-5.4-mini"
+    api_provider: ApiProvider | None = None
     job_description: str | None = None
 
 
@@ -537,6 +559,7 @@ class FetchNewsRequest(BaseModel):
     limit: int = 10
     openai_api_key: str = ""
     openai_model: str = "gpt-5.4-mini"
+    api_provider: ApiProvider | None = None
 
 
 class FetchNewsResponse(BaseModel):

@@ -14,7 +14,7 @@ import { Newspaper } from "@mui/icons-material";
 import NewsQuestionCard from "./NewsQuestionCard";
 import { NewsQuestionPushService } from "../services/newsQuestionPushService";
 import { getTrendingQuestions, fetchNewsManual } from "../api/api";
-import type { NewsQuestion } from "../types/interview";
+import type { ApiProvider, NewsQuestion } from "../types/interview";
 
 interface NewsQuestionPushProps {
   userId: number;
@@ -23,6 +23,7 @@ interface NewsQuestionPushProps {
   isInterviewActive: boolean;
   openaiApiKey: string;
   openaiModel: string;
+  apiProvider: ApiProvider;
   compact?: boolean;
 }
 
@@ -33,6 +34,7 @@ export default function NewsQuestionPush({
   isInterviewActive,
   openaiApiKey,
   openaiModel,
+  apiProvider,
   compact = false,
 }: NewsQuestionPushProps) {
   const [currentQuestion, setCurrentQuestion] = useState<NewsQuestion | null>(null);
@@ -119,7 +121,7 @@ export default function NewsQuestionPush({
 
   const handleManualFetch = async () => {
     if (!openaiApiKey.trim()) {
-      setError("Please set your OpenAI API Key first to use Daily Trending Question");
+      setError("Please set your API Key first to use Daily Trending Question");
       return;
     }
 
@@ -128,7 +130,7 @@ export default function NewsQuestionPush({
 
     try {
       // Trigger news fetch + question generation with user's API key
-      await fetchNewsManual(openaiApiKey, openaiModel);
+      await fetchNewsManual(openaiApiKey, openaiModel, apiProvider);
 
       const response = await getTrendingQuestions({
         position: selectedPosition,

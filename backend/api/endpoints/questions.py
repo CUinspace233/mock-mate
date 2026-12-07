@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from openai import OpenAI
+from openai import APIStatusError, AuthenticationError, BadRequestError, RateLimitError
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +31,7 @@ from database.schemas import (
     TopicCount,
 )
 from database.session import AsyncSessionLocal
+from utility.llm import generate_text, stream_text
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -129,18 +130,13 @@ def _code_question_prompt(code_question_mode: str | None) -> str:
     )
 
 
-def _get_client(api_key: str = "") -> OpenAI:
-    """Create OpenAI client using provided key, fallback to env var."""
-    return OpenAI(api_key=api_key) if api_key else OpenAI()
-
-
 # ---------------------------------------------------------------------------
 # Background generation infrastructure
 # ---------------------------------------------------------------------------
 
 
 class _GenerationState:
-    """Thread-safe shared state between the OpenAI thread, flush task, and SSE generator."""
+    """Thread-safe shared state between the LLM thread, flush task, and SSE generator."""
 
     def __init__(self):
         self.deltas: list[str] = []
@@ -155,7 +151,7 @@ class _GenerationState:
             self.deltas.append(delta)
             self.content += delta
 
-    def mark_done(self, content: str, response_id: str):
+    def mark_done(self, content: str, response_id: str | None):
         with self._lock:
             self.content = content
             self.response_id = response_id
@@ -177,8 +173,9 @@ class _GenerationState:
             return self.content, self.done, self.error, self.response_id
 
 
-def _run_openai_stream_in_thread(
-    client: OpenAI,
+def _run_llm_stream_in_thread(
+    api_key: str,
+    api_provider: str | None,
     model: str,
     instructions: str,
     prompt: str,
@@ -187,44 +184,33 @@ def _run_openai_stream_in_thread(
     top_p: float | None,
     state: _GenerationState,
 ):
-    """Run the synchronous OpenAI streaming call in a background thread.
+    """Run the synchronous LLM streaming call in a background thread.
 
     Writes deltas into the shared state object. On completion or error,
     marks the state accordingly.
     """
     content = ""
-    try:
-        create_kwargs = {
-            "model": model,
-            "instructions": instructions,
-            "input": prompt,
-            "max_output_tokens": max_output_tokens,
-            "temperature": temperature,
-        }
-        if top_p is not None:
-            create_kwargs["top_p"] = top_p
 
-        with client.responses.stream(
-            **create_kwargs,
-        ) as stream:
-            for event in stream:
-                if event.type == "response.output_text.delta" and event.delta:
-                    content += event.delta
-                    state.add_delta(event.delta)
-            try:
-                final_response = stream.get_final_response()
-                response_id = final_response.id
-            except Exception as final_error:
-                logger.warning(
-                    "OpenAI stream ended without final response event; discarding partial content. Error: %s",
-                    final_error,
-                )
-                raise RuntimeError(
-                    "OpenAI stream ended before the response completed"
-                ) from final_error
-        state.mark_done(_single_interview_question(content), response_id)
+    def _on_delta(delta: str) -> None:
+        nonlocal content
+        content += delta
+        state.add_delta(delta)
+
+    try:
+        full_content, response_id = stream_text(
+            api_key=api_key,
+            api_provider=api_provider,
+            model=model,
+            instructions=instructions,
+            prompt=prompt,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            on_delta=_on_delta,
+        )
+        state.mark_done(_single_interview_question(full_content or content), response_id)
     except Exception as e:
-        logger.exception("OpenAI stream error")
+        logger.exception("LLM stream error")
         state.mark_error(str(e), content)
 
 
@@ -314,9 +300,9 @@ async def generate_ai_question(
     creativity: CreativityLevel = CreativityLevel.BALANCED,
     job_description: str | None = None,
     code_question_mode: str = "mixed",
+    api_provider: str | None = None,
 ) -> GeneratedQuestion:
-    """Generate a question using AI (OpenAI GPT)"""
-    client = _get_client(openai_api_key)
+    """Generate a question using configured LLM provider"""
     prompt = (
         f"Generate a {difficulty} level {question_type} interview question for a {position} position. "
         "The question must be specific and knowledge-based — test a concrete concept, principle, API, "
@@ -328,24 +314,19 @@ async def generate_ai_question(
     )
 
     temperature, top_p = _sampling_for(creativity)
-    create_kwargs = {
-        "model": openai_model,
-        "instructions": (
-            "You are an expert interview question generator." + _lang_system(language)
-        ),
-        "input": prompt,
-        "max_output_tokens": 500,
-        "temperature": temperature,
-    }
-    if top_p is not None:
-        create_kwargs["top_p"] = top_p
-
-    response = client.responses.create(**create_kwargs)
-
-    question_content = (response.output_text or "").strip()
+    question_content = generate_text(
+        api_key=openai_api_key,
+        api_provider=api_provider,
+        model=openai_model,
+        instructions="You are an expert interview question generator." + _lang_system(language),
+        prompt=prompt,
+        max_output_tokens=500,
+        temperature=temperature,
+        top_p=top_p,
+    )
 
     return GeneratedQuestion(
-        content=question_content,
+        content=_single_interview_question(question_content),
         question_type=question_type or QuestionType.TECHNICAL,
         position=position,
         difficulty=difficulty,
@@ -366,7 +347,6 @@ async def generate_ai_question(
 async def generate_question_stream(
     req: GenerateQuestionRequest, db: AsyncSession = Depends(get_db)
 ):
-    client = _get_client(req.openai_api_key)
     lang_p = _lang_prompt(req.language)
     if req.is_last_question:
         prompt = (
@@ -413,11 +393,12 @@ async def generate_question_stream(
     # Shared state: thread writes deltas, flush task + SSE generator read
     state = _GenerationState()
 
-    # Start OpenAI stream in background thread
+    # Start LLM stream in background thread
     thread = threading.Thread(
-        target=_run_openai_stream_in_thread,
+        target=_run_llm_stream_in_thread,
         args=(
-            client,
+            req.openai_api_key,
+            req.api_provider,
             req.openai_model,
             instructions,
             prompt,
@@ -475,9 +456,7 @@ async def generate_followup_stream(
     req: GenerateFollowUpRequest, db: AsyncSession = Depends(get_db)
 ):
     """Generate a follow-up question based on conversation history, streamed via SSE."""
-    client = _get_client(req.openai_api_key)
-
-    # Build conversation context for OpenAI
+    # Build conversation context for LLM
     conversation_text = ""
     for entry in req.conversation_history:
         label = "Interviewer" if entry.role == "interviewer" else "Candidate"
@@ -523,9 +502,10 @@ async def generate_followup_stream(
     state = _GenerationState()
 
     thread = threading.Thread(
-        target=_run_openai_stream_in_thread,
+        target=_run_llm_stream_in_thread,
         args=(
-            client,
+            req.openai_api_key,
+            req.api_provider,
             req.openai_model,
             instructions,
             prompt,
@@ -592,7 +572,6 @@ async def generate_resume_question_stream(
     if not resume:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")
 
-    client = _get_client(req.openai_api_key)
     project = req.project.model_dump()
     keywords = list(dict.fromkeys(req.project.tech_stack + req.project.evidence[:4]))
     if not keywords:
@@ -634,9 +613,10 @@ async def generate_resume_question_stream(
 
     state = _GenerationState()
     thread = threading.Thread(
-        target=_run_openai_stream_in_thread,
+        target=_run_llm_stream_in_thread,
         args=(
-            client,
+            req.openai_api_key,
+            req.api_provider,
             req.openai_model,
             instructions,
             prompt,
@@ -699,7 +679,6 @@ async def generate_resume_followup_stream(
     if not resume:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")
 
-    client = _get_client(req.openai_api_key)
     project = req.project.model_dump()
     conversation_text = ""
     for entry in req.conversation_history:
@@ -756,9 +735,10 @@ async def generate_resume_followup_stream(
 
     state = _GenerationState()
     thread = threading.Thread(
-        target=_run_openai_stream_in_thread,
+        target=_run_llm_stream_in_thread,
         args=(
-            client,
+            req.openai_api_key,
+            req.api_provider,
             req.openai_model,
             instructions,
             prompt,
@@ -829,6 +809,7 @@ async def generate_question(
             request.creativity,
             request.job_description,
             request.code_question_mode,
+            request.api_provider,
         )
 
         question = models.Question(
@@ -855,6 +836,28 @@ async def generate_question(
             created_at=question.created_at or datetime.now(UTC),
         )
 
+    except HTTPException:
+        raise
+    except AuthenticationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid API key: {e.message}",
+        )
+    except BadRequestError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Model request rejected: {e.message}",
+        )
+    except RateLimitError as e:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded: {e.message}",
+        )
+    except APIStatusError as e:
+        raise HTTPException(
+            status_code=e.status_code if 400 <= e.status_code < 600 else status.HTTP_502_BAD_GATEWAY,
+            detail=f"LLM provider error: {e.message}",
+        )
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

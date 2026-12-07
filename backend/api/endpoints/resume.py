@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI, RateLimitError
+from openai import APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
 from pydantic import ValidationError
 from pypdf import PdfReader
 from sqlalchemy import delete, select
@@ -20,51 +20,45 @@ from database.schemas import (
     ResumeResource,
     UploadResumeResponse,
 )
+from utility.llm import generate_json
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-MAX_RESUME_BYTES = 5 * 1024 * 1024
+MAX_RESUME_BYTES = 20 * 1024 * 1024
 MAX_PROJECT_EXTRACTION_ATTEMPTS = 3
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md"}
 RETRYABLE_OPENAI_ERRORS = (APIConnectionError, APITimeoutError, RateLimitError)
 
-PROJECT_EXTRACTION_TEXT_FORMAT = {
-    "format": {
-        "type": "json_schema",
-        "name": "resume_projects",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "properties": {
-                "projects": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "project_id": {"type": "string"},
-                            "name": {"type": "string"},
-                            "role": {"type": "string"},
-                            "tech_stack": {"type": "array", "items": {"type": "string"}},
-                            "summary": {"type": "string"},
-                            "evidence": {"type": "array", "items": {"type": "string"}},
-                        },
-                        "required": [
-                            "project_id",
-                            "name",
-                            "role",
-                            "tech_stack",
-                            "summary",
-                            "evidence",
-                        ],
-                        "additionalProperties": False,
-                    },
-                }
+PROJECT_EXTRACTION_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "projects": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "project_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "role": {"type": "string"},
+                    "tech_stack": {"type": "array", "items": {"type": "string"}},
+                    "summary": {"type": "string"},
+                    "evidence": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": [
+                    "project_id",
+                    "name",
+                    "role",
+                    "tech_stack",
+                    "summary",
+                    "evidence",
+                ],
+                "additionalProperties": False,
             },
-            "required": ["projects"],
-            "additionalProperties": False,
-        },
+        }
     },
+    "required": ["projects"],
+    "additionalProperties": False,
 }
 
 
@@ -215,8 +209,8 @@ def _call_project_extraction(
     openai_api_key: str,
     openai_model: str,
     language: str,
+    api_provider: str | None = None,
 ) -> list[dict]:
-    client = OpenAI(api_key=openai_api_key) if openai_api_key else OpenAI()
     prompt = f"""
 Extract project experiences from this resume. Include only real project/work experiences from the
 resume; do not invent projects from skill lists, education, or summaries.
@@ -232,24 +226,28 @@ For each project:
 If no clear project exists, return one project named "Resume Experience" based on the strongest
 work experience in the resume.
 
+Return valid JSON matching the resume_projects schema.
 Language hint for project text: {language}
 
 Resume:
 {text[:24000]}
 """
 
-    response = client.responses.create(
+    raw_text = generate_json(
+        api_key=openai_api_key,
+        api_provider=api_provider,
         model=openai_model,
         instructions=(
             "You are a strict resume parser. Extract only evidence-backed project entries "
             "and return valid structured JSON."
         ),
-        input=prompt,
+        prompt=prompt,
+        schema_name="resume_projects",
+        json_schema=PROJECT_EXTRACTION_JSON_SCHEMA,
         max_output_tokens=1800,
         temperature=0,
-        text=PROJECT_EXTRACTION_TEXT_FORMAT,
     )
-    payload = json.loads(response.output_text or "{}")
+    payload = json.loads(raw_text or "{}")
     projects = payload.get("projects") or []
     return _normalize_projects(projects)
 
@@ -259,6 +257,7 @@ async def _extract_projects_with_ai(
     openai_api_key: str,
     openai_model: str,
     language: str,
+    api_provider: str | None = None,
 ) -> tuple[list[dict], str]:
     last_error: Exception | None = None
 
@@ -270,6 +269,7 @@ async def _extract_projects_with_ai(
                 openai_api_key,
                 openai_model,
                 language,
+                api_provider,
             )
             if _passes_project_quality_gate(projects):
                 return projects, "ai"
@@ -314,6 +314,7 @@ async def upload_resume(
     user_id: int = Form(...),
     openai_api_key: str = Form(""),
     openai_model: str = Form("gpt-5.4-mini"),
+    api_provider: str | None = Form(None),
     language: str = Form("en"),
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
@@ -327,12 +328,12 @@ async def upload_resume(
     if len(content) > MAX_RESUME_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="Resume file is too large. Maximum size is 5MB.",
+            detail="Resume file is too large. Maximum size is 20MB.",
         )
 
     text = _extract_text(filename, content)
     projects, extraction_status = await _extract_projects_with_ai(
-        text, openai_api_key, openai_model, language
+        text, openai_api_key, openai_model, language, api_provider
     )
 
     await db.execute(delete(models.Resume).where(models.Resume.user_id == user_id))

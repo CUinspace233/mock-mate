@@ -14,7 +14,7 @@ import AuthLayout from "./AuthLayout";
 import MockMateIcon from "./MockMateIcon";
 
 interface RegisterPageProps {
-  onRegisterSuccess: (username: string) => void;
+  onRegisterSuccess: (username: string, user_id: number) => void;
   onSwitchToLogin: () => void;
 }
 
@@ -52,10 +52,10 @@ export default function RegisterPage({ onRegisterSuccess, onSwitchToLogin }: Reg
     try {
       const data = await register(username, email, password);
 
-      if (data && data.username) {
+      if (data && data.username && typeof data.id === "number") {
         setSuccess("Account created successfully! You can now log in.");
         setTimeout(() => {
-          onRegisterSuccess(username);
+          onRegisterSuccess(data.username, data.id);
         }, 1500);
       } else {
         setError(data?.detail || "Registration failed");

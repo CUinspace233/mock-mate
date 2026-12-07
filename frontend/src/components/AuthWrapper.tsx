@@ -24,8 +24,8 @@ export default function AuthWrapper() {
     navigate(loginRedirectPath(location.pathname), { replace: true });
   };
 
-  const handleRegisterSuccess = (username: string) => {
-    register(username);
+  const handleRegisterSuccess = (username: string, user_id: number) => {
+    register(username, user_id);
     navigate(loginRedirectPath(location.pathname), { replace: true });
   };
 

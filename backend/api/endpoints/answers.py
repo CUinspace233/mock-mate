@@ -3,7 +3,6 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from openai import OpenAI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -17,45 +16,39 @@ from database.schemas import (
     EvaluateFollowUpRequest,
     EvaluationDetails,
 )
+from utility.llm import generate_json
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-EVALUATION_TEXT_FORMAT = {
-    "format": {
-        "type": "json_schema",
-        "name": "answer_evaluation",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "properties": {
-                "score": {"type": "integer"},
-                "feedback": {"type": "string"},
-                "strengths": {"type": "array", "items": {"type": "string"}},
-                "improvements": {"type": "array", "items": {"type": "string"}},
-                "keywords_covered": {"type": "array", "items": {"type": "string"}},
-                "keywords_missed": {"type": "array", "items": {"type": "string"}},
-                "technical_accuracy": {"type": "number"},
-                "communication_clarity": {"type": "number"},
-                "completeness": {"type": "number"},
-                "practical_experience": {"type": "number"},
-            },
-            "required": [
-                "score",
-                "feedback",
-                "strengths",
-                "improvements",
-                "keywords_covered",
-                "keywords_missed",
-                "technical_accuracy",
-                "communication_clarity",
-                "completeness",
-                "practical_experience",
-            ],
-            "additionalProperties": False,
-        },
+EVALUATION_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "score": {"type": "integer"},
+        "feedback": {"type": "string"},
+        "strengths": {"type": "array", "items": {"type": "string"}},
+        "improvements": {"type": "array", "items": {"type": "string"}},
+        "keywords_covered": {"type": "array", "items": {"type": "string"}},
+        "keywords_missed": {"type": "array", "items": {"type": "string"}},
+        "technical_accuracy": {"type": "number"},
+        "communication_clarity": {"type": "number"},
+        "completeness": {"type": "number"},
+        "practical_experience": {"type": "number"},
     },
+    "required": [
+        "score",
+        "feedback",
+        "strengths",
+        "improvements",
+        "keywords_covered",
+        "keywords_missed",
+        "technical_accuracy",
+        "communication_clarity",
+        "completeness",
+        "practical_experience",
+    ],
+    "additionalProperties": False,
 }
 
 
@@ -67,7 +60,8 @@ def _parse_evaluation_json(raw_text: str) -> dict:
 
 
 def _repair_evaluation_json(
-    client: OpenAI,
+    api_key: str,
+    api_provider: str | None,
     openai_model: str,
     original_prompt: str,
     malformed_json: str,
@@ -85,22 +79,26 @@ def _repair_evaluation_json(
     {malformed_json[:4000]}
     """
 
-    response = client.responses.create(
+    repaired_text = generate_json(
+        api_key=api_key,
+        api_provider=api_provider,
         model=openai_model,
         instructions=(
             "You repair malformed structured answer evaluations. Return one complete JSON object "
             "that satisfies the provided schema. Do not include markdown or extra text."
         ),
-        input=repair_prompt,
+        prompt=repair_prompt,
+        schema_name="answer_evaluation",
+        json_schema=EVALUATION_JSON_SCHEMA,
         max_output_tokens=max_output_tokens,
         temperature=0.1,
-        text=EVALUATION_TEXT_FORMAT,
     )
-    return _parse_evaluation_json(response.output_text or "{}")
+    return _parse_evaluation_json(repaired_text or "{}")
 
 
 def _parse_or_repair_evaluation_json(
-    client: OpenAI,
+    api_key: str,
+    api_provider: str | None,
     openai_model: str,
     original_prompt: str,
     raw_text: str,
@@ -111,7 +109,8 @@ def _parse_or_repair_evaluation_json(
     except (json.JSONDecodeError, ValueError):
         logger.warning("AI evaluation returned malformed JSON; requesting repair")
         return _repair_evaluation_json(
-            client,
+            api_key,
+            api_provider,
             openai_model,
             original_prompt,
             raw_text,
@@ -141,10 +140,9 @@ async def evaluate_answer_ai(
     openai_api_key: str = "",
     openai_model: str = "gpt-5.4-mini",
     job_description: str | None = None,
+    api_provider: str | None = None,
 ) -> AnswerEvaluationResult:
-    """AI-powered answer evaluation using OpenAI GPT with structured output"""
-    client = OpenAI(api_key=openai_api_key) if openai_api_key else OpenAI()
-
+    """AI-powered answer evaluation using configured LLM provider with structured output"""
     prompt = f"""
     Evaluate this interview answer based on the question and expected keywords.
 
@@ -156,23 +154,28 @@ async def evaluate_answer_ai(
     Score based on: technical accuracy (40%), communication clarity (30%), completeness (20%), practical experience (10%).
     All sub-scores (technical_accuracy, communication_clarity, completeness, practical_experience) should be 0-100.
     The overall score should also be 0-100.
+    Return valid JSON matching the evaluation schema.
     """
 
     try:
-        response = client.responses.create(
+        raw_text = generate_json(
+            api_key=openai_api_key,
+            api_provider=api_provider,
             model=openai_model,
-            instructions="You are an expert technical interviewer. Evaluate answers objectively and provide constructive feedback.",
-            input=prompt,
+            instructions="You are an expert technical interviewer. Evaluate answers objectively and provide constructive feedback in JSON.",
+            prompt=prompt,
+            schema_name="answer_evaluation",
+            json_schema=EVALUATION_JSON_SCHEMA,
             max_output_tokens=2000,
             temperature=0.3,
-            text=EVALUATION_TEXT_FORMAT,
         )
 
         evaluation = _parse_or_repair_evaluation_json(
-            client,
+            openai_api_key,
+            api_provider,
             openai_model,
             prompt,
-            response.output_text or "",
+            raw_text,
             2000,
         )
 
@@ -193,7 +196,7 @@ async def evaluate_answer_ai(
             evaluation_details=evaluation_details,
         )
 
-    except Exception as e:
+    except Exception:
         logger.exception("AI evaluation failed")
         return evaluate_answer_mock(question_content, answer, expected_keywords)
 
@@ -299,6 +302,7 @@ async def evaluate_answer(request: EvaluateAnswerRequest, db: AsyncSession = Dep
             request.openai_api_key,
             request.openai_model,
             request.job_description,
+            request.api_provider,
         )
 
         answer_evaluation = models.AnswerEvaluation(
@@ -349,10 +353,9 @@ async def evaluate_followup_ai(
     openai_api_key: str = "",
     openai_model: str = "gpt-5.4-mini",
     job_description: str | None = None,
+    api_provider: str | None = None,
 ) -> AnswerEvaluationResult:
     """AI-powered evaluation of a full multi-turn interview conversation."""
-    client = OpenAI(api_key=openai_api_key) if openai_api_key else OpenAI()
-
     conversation_text = ""
     for entry in conversation_history:
         label = "Interviewer" if entry["role"] == "interviewer" else "Candidate"
@@ -371,28 +374,33 @@ async def evaluate_followup_ai(
     Consider how well the candidate handled follow-up questions and whether their answers showed depth of understanding.
     All sub-scores (technical_accuracy, communication_clarity, completeness, practical_experience) should be 0-100.
     The overall score should also be 0-100.
+    Return valid JSON matching the evaluation schema.
     """
 
     try:
-        response = client.responses.create(
+        raw_text = generate_json(
+            api_key=openai_api_key,
+            api_provider=api_provider,
             model=openai_model,
             instructions=(
                 "You are an expert technical interviewer. Evaluate the entire multi-turn "
                 "conversation objectively. Pay special attention to how the candidate responds "
                 "to follow-up questions — do they demonstrate deeper understanding, or do they "
-                "falter under probing? Provide constructive feedback."
+                "falter under probing? Provide constructive feedback in JSON."
             ),
-            input=prompt,
+            prompt=prompt,
+            schema_name="answer_evaluation",
+            json_schema=EVALUATION_JSON_SCHEMA,
             max_output_tokens=2400,
             temperature=0.3,
-            text=EVALUATION_TEXT_FORMAT,
         )
 
         evaluation = _parse_or_repair_evaluation_json(
-            client,
+            openai_api_key,
+            api_provider,
             openai_model,
             prompt,
-            response.output_text or "",
+            raw_text,
             2400,
         )
 
@@ -413,7 +421,7 @@ async def evaluate_followup_ai(
             evaluation_details=evaluation_details,
         )
 
-    except Exception as e:
+    except Exception:
         logger.exception("AI follow-up evaluation failed")
         all_answers = " ".join(
             entry["content"] for entry in conversation_history if entry["role"] == "candidate"
@@ -435,6 +443,7 @@ async def evaluate_followup(request: EvaluateFollowUpRequest, db: AsyncSession =
             request.openai_api_key,
             request.openai_model,
             request.job_description,
+            request.api_provider,
         )
 
         # Concatenate all candidate answers for the record

@@ -55,7 +55,7 @@ export default function LoginPage({ onLoginSuccess, onSwitchToRegister }: LoginP
       const data = await login("demo_account", "demo_account");
 
       if (data && data.user) {
-        onLoginSuccess("demo_account", 1);
+        onLoginSuccess(data.user.username || "demo_account", data.user.id);
       } else {
         setError("Demo account login failed");
       }

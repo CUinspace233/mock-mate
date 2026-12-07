@@ -24,11 +24,29 @@ import type {
   UploadResumeResponse,
   ResumeDrillQuestionRequest,
   ResumeDrillFollowUpRequest,
+  ApiProvider,
 } from "../types/interview";
 
-export function openaiModelPayload(openaiModel?: string): { openai_model?: string } {
+export function openaiModelPayload(
+  openaiModel?: string,
+  apiProvider?: ApiProvider,
+): { openai_model?: string; api_provider?: ApiProvider } {
   const model = openaiModel?.trim();
-  return model ? { openai_model: model } : {};
+  return {
+    ...(model ? { openai_model: model } : {}),
+    ...(apiProvider ? { api_provider: apiProvider } : {}),
+  };
+}
+
+export async function fetchAvailableModels(
+  apiKey: string,
+  apiProvider: ApiProvider,
+): Promise<{ provider: ApiProvider; models: string[] }> {
+  const res = await axios.post(`${import.meta.env.VITE_API_URL}/api/llm/models`, {
+    api_key: apiKey,
+    api_provider: apiProvider,
+  });
+  return res.data;
 }
 
 export async function login(username: string, password: string) {
@@ -315,10 +333,14 @@ export async function getTrendingQuestions(params?: {
   return res.data;
 }
 
-export async function fetchNewsManual(openaiApiKey: string, openaiModel?: string): Promise<void> {
+export async function fetchNewsManual(
+  openaiApiKey: string,
+  openaiModel?: string,
+  apiProvider?: ApiProvider,
+): Promise<void> {
   await axios.post(`${import.meta.env.VITE_API_URL}/api/trending/fetch-news`, {
     openai_api_key: openaiApiKey,
-    ...openaiModelPayload(openaiModel),
+    ...openaiModelPayload(openaiModel, apiProvider),
   });
 }
 
@@ -372,6 +394,7 @@ export async function uploadResume(params: {
   file: File;
   openaiApiKey: string;
   openaiModel?: string;
+  apiProvider?: ApiProvider;
   language?: string;
 }): Promise<UploadResumeResponse> {
   const formData = new FormData();
@@ -381,12 +404,13 @@ export async function uploadResume(params: {
   if (model) {
     formData.append("openai_model", model);
   }
+  if (params.apiProvider) {
+    formData.append("api_provider", params.apiProvider);
+  }
   formData.append("language", params.language || "en");
   formData.append("file", params.file);
 
-  const res = await axios.post(`${import.meta.env.VITE_API_URL}/api/resume/upload`, formData, {
-    headers: { "Content-Type": "multipart/form-data" },
-  });
+  const res = await axios.post(`${import.meta.env.VITE_API_URL}/api/resume/upload`, formData);
   return res.data;
 }
 

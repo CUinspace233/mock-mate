@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import axios from "axios";
 import { Box } from "@mui/joy";
 import ConfirmActionModal from "./ConfirmActionModal";
 import ResumeDrillChatPanel from "./resume-drill/ResumeDrillChatPanel";
@@ -26,6 +27,7 @@ import {
   uploadResume,
 } from "../api/api";
 import {
+  type ApiProvider,
   CreativityLevel,
   Difficulty,
   SessionType,
@@ -35,6 +37,8 @@ import {
   type ResumeResource,
 } from "../types/interview";
 
+const MAX_RESUME_BYTES = 20 * 1024 * 1024;
+
 interface ResumeDrillProps {
   isActive: boolean;
   userId: number;
@@ -42,6 +46,7 @@ interface ResumeDrillProps {
   selectedDifficulty: Difficulty;
   openaiApiKey: string;
   openaiModel: string;
+  apiProvider: ApiProvider;
   language: string;
   questionCreativity: CreativityLevel;
 }
@@ -117,6 +122,7 @@ export default function ResumeDrill({
   selectedDifficulty,
   openaiApiKey,
   openaiModel,
+  apiProvider,
   language,
   questionCreativity,
 }: ResumeDrillProps) {
@@ -364,7 +370,11 @@ export default function ResumeDrill({
   const handleUpload = async (file: File | null) => {
     if (!file) return;
     if (!openaiApiKey.trim()) {
-      setError("Please enter your OpenAI API key before uploading a resume.");
+      setError("Please enter your API key before uploading a resume.");
+      return;
+    }
+    if (file.size > MAX_RESUME_BYTES) {
+      setError("Resume file is too large. Maximum size is 20MB.");
       return;
     }
     setIsUploading(true);
@@ -375,6 +385,7 @@ export default function ResumeDrill({
         file,
         openaiApiKey,
         openaiModel,
+        apiProvider,
         language,
       });
       setResume(response.resume);
@@ -396,7 +407,22 @@ export default function ResumeDrill({
       setSessionId(null);
       localStorage.removeItem(draftKey(userId));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to upload resume.");
+      if (axios.isAxiosError(err)) {
+        if (err.response?.status === 413) {
+          const detail =
+            typeof err.response.data?.detail === "string" ? err.response.data.detail : "";
+          setError(
+            detail ||
+              "Resume file rejected (HTTP 413: Payload Too Large). Ensure the file is under 20MB and server Nginx client_max_body_size is set to at least 20m.",
+          );
+        } else {
+          const detail =
+            typeof err.response?.data?.detail === "string" ? err.response.data.detail : "";
+          setError(detail || err.message || "Failed to upload resume.");
+        }
+      } else {
+        setError(err instanceof Error ? err.message : "Failed to upload resume.");
+      }
     } finally {
       setIsUploading(false);
     }
@@ -484,7 +510,7 @@ export default function ResumeDrill({
                 difficulty: selectedDifficulty,
                 user_id: userId,
                 openai_api_key: openaiApiKey,
-                ...openaiModelPayload(openaiModel),
+                ...openaiModelPayload(openaiModel, apiProvider),
                 language,
                 creativity: questionCreativity,
                 session_id: sessionIdOverride || sessionId || undefined,
@@ -505,7 +531,7 @@ export default function ResumeDrill({
                 difficulty: selectedDifficulty,
                 user_id: userId,
                 openai_api_key: openaiApiKey,
-                ...openaiModelPayload(openaiModel),
+                ...openaiModelPayload(openaiModel, apiProvider),
                 language,
                 creativity: questionCreativity,
                 session_id: sessionIdOverride || sessionId || undefined,
@@ -552,6 +578,7 @@ export default function ResumeDrill({
       setIsLoading(false);
     },
     [
+      apiProvider,
       language,
       openaiApiKey,
       openaiModel,
@@ -577,7 +604,7 @@ export default function ResumeDrill({
       return;
     }
     if (!openaiApiKey.trim()) {
-      setError("Please enter your OpenAI API key before starting resume drill.");
+      setError("Please enter your API key before starting resume drill.");
       return;
     }
     setError("");
@@ -673,7 +700,7 @@ export default function ResumeDrill({
             conversation_history: history,
             session_id: sessionId || undefined,
             openai_api_key: openaiApiKey,
-            ...openaiModelPayload(openaiModel),
+            ...openaiModelPayload(openaiModel, apiProvider),
           })
         : await evaluateAnswer({
             question_id: mainQuestionId,
@@ -681,7 +708,7 @@ export default function ResumeDrill({
             answer: candidateAnswers,
             session_id: sessionId || undefined,
             openai_api_key: openaiApiKey,
-            ...openaiModelPayload(openaiModel),
+            ...openaiModelPayload(openaiModel, apiProvider),
           });
 
     addEvaluationMessage(evaluation);

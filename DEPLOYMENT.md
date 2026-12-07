@@ -165,6 +165,9 @@ server {
     listen 80;
     server_name mockmate.example.com;
 
+    # Allow PDF resume uploads up to 20MB (Nginx defaults to 1MB -> 413 error)
+    client_max_body_size 20m;
+
     # Frontend static files
     root /root/mockmate/app/frontend/dist;
     index index.html;
@@ -313,6 +316,7 @@ cp /root/mockmate/app/backend/database/mockmate.db /root/mockmate/backup/mockmat
 | Frontend shows blank page | Check `frontend/.env` has correct `VITE_API_URL`, rebuild |
 | API returns CORS error | Backend CORS is set to `allow_origins=["*"]`, check Nginx proxy headers |
 | SSE streaming not working | Verify `proxy_buffering off` in Nginx config |
+| 413 Request Entity Too Large on PDF upload | Add `client_max_body_size 20m;` to Nginx `server` block and run `nginx -t && systemctl reload nginx` |
 
 ## Architecture Overview
 

@@ -39,6 +39,7 @@ export enum CreativityLevel {
 }
 
 export type CodeQuestionMode = "mixed" | "include" | "exclude";
+export type ApiProvider = "openai" | "deepseek" | "gemini";
 
 export interface Message {
   id: string;
@@ -61,6 +62,7 @@ export interface GenerateQuestionRequest {
   user_id: number;
   openai_api_key: string;
   openai_model?: string;
+  api_provider?: ApiProvider;
   is_last_question?: boolean;
   language?: string;
   session_id?: string;
@@ -77,7 +79,7 @@ export interface GenerateQuestionResponse {
   question_type: QuestionType;
   expected_keywords: string[];
   created_at: string;
-  response_id?: string; // OpenAI Responses API response ID for follow-up chaining
+  response_id?: string; // LLM response ID for follow-up chaining
 }
 
 export interface EvaluateAnswerRequest {
@@ -87,6 +89,7 @@ export interface EvaluateAnswerRequest {
   session_id?: string;
   openai_api_key: string;
   openai_model?: string;
+  api_provider?: ApiProvider;
   job_description?: string;
 }
 
@@ -106,6 +109,7 @@ export interface FollowUpRequest {
   user_id: number;
   openai_api_key: string;
   openai_model?: string;
+  api_provider?: ApiProvider;
   language?: string;
   session_id?: string;
   creativity?: CreativityLevel;
@@ -157,6 +161,7 @@ export interface ResumeDrillQuestionRequest {
   user_id: number;
   openai_api_key: string;
   openai_model?: string;
+  api_provider?: ApiProvider;
   language?: string;
   session_id?: string;
   creativity?: CreativityLevel;
@@ -177,6 +182,7 @@ export interface EvaluateFollowUpRequest {
   session_id?: string;
   openai_api_key: string;
   openai_model?: string;
+  api_provider?: ApiProvider;
   job_description?: string;
 }
 

@@ -1,7 +1,12 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { encryptApiKey, decryptApiKey } from "../crypto";
-import { CreativityLevel, Difficulty, type CodeQuestionMode } from "../types/interview";
+import {
+  CreativityLevel,
+  Difficulty,
+  type ApiProvider,
+  type CodeQuestionMode,
+} from "../types/interview";
 
 type AuthState = {
   isLoggedIn: boolean;
@@ -18,6 +23,8 @@ type AuthState = {
   setFollowUpLimit: (limit: number) => void;
   language: string;
   setLanguage: (language: string) => void;
+  apiProvider: ApiProvider;
+  setApiProvider: (provider: ApiProvider) => void;
   openaiModel: string;
   setOpenaiModel: (model: string) => void;
   questionCreativity: CreativityLevel;
@@ -34,7 +41,7 @@ type AuthState = {
   setSelectedDifficulty: (difficulty: Difficulty) => void;
   setSessionId: (sessionId: string | null) => void;
   login: (username: string, user_id: number) => void;
-  register: (username: string) => void;
+  register: (username: string, user_id: number) => void;
   logout: () => void;
 };
 
@@ -57,6 +64,8 @@ export const useAuthStore = create<AuthState>()(
       setFollowUpLimit: (limit) => set({ followUpLimit: limit }),
       language: "en",
       setLanguage: (language) => set({ language }),
+      apiProvider: "openai",
+      setApiProvider: (provider) => set({ apiProvider: provider }),
       openaiModel: "",
       setOpenaiModel: (model) => set({ openaiModel: model }),
       questionCreativity: CreativityLevel.BALANCED,
@@ -92,7 +101,7 @@ export const useAuthStore = create<AuthState>()(
       setSelectedDifficulty: (difficulty) => set({ selectedDifficulty: difficulty }),
       setSessionId: (sessionId) => set({ sessionId }),
       login: (username, user_id) => set({ isLoggedIn: true, username, user_id }),
-      register: (username) => set({ isLoggedIn: true, username }),
+      register: (username, user_id) => set({ isLoggedIn: true, username, user_id }),
       logout: () => set({ isLoggedIn: false, username: "", user_id: undefined, openaiApiKey: "" }),
     }),
     {
@@ -109,6 +118,7 @@ export const useAuthStore = create<AuthState>()(
         questionCountTarget: state.questionCountTarget,
         followUpLimit: state.followUpLimit,
         language: state.language,
+        apiProvider: state.apiProvider,
         openaiModel: state.openaiModel,
         questionCreativity: state.questionCreativity,
         codeQuestionMode: state.codeQuestionMode,

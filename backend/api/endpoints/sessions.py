@@ -48,6 +48,8 @@ async def start_session(request: StartSessionRequest, db: AsyncSession = Depends
             started_at=session.started_at or datetime.now(UTC),
         )
 
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid user_id: {str(e)}"
@@ -144,6 +146,8 @@ async def complete_session(
             summary=summary,
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         print("Complete session error:", e)
         raise HTTPException(

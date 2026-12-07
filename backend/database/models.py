@@ -17,7 +17,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String, unique=True, index=True, nullable=False)
     hashed_password: Mapped[str] = mapped_column(nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
     # Relationships
     interview_records: Mapped[list["InterviewRecord"]] = relationship(
@@ -53,7 +53,7 @@ class Question(Base):
     session_id: Mapped[str | None] = mapped_column(
         String, ForeignKey("interview_sessions.id"), nullable=True
     )
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
     # Relationships
     interview_records: Mapped[list["InterviewRecord"]] = relationship(
@@ -71,7 +71,7 @@ class InterviewSession(Base):
     session_type: Mapped[str] = mapped_column(
         String(20), default="practice"
     )  # practice, mock_interview
-    started_at: Mapped[datetime] = mapped_column(default=datetime.now(UTC))
+    started_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
     completed_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
     # Relationships
@@ -94,7 +94,7 @@ class InterviewRecord(Base):
     feedback: Mapped[str] = mapped_column(Text)
     position: Mapped[str] = mapped_column(String(50), nullable=False)
     evaluation_details: Mapped[dict] = mapped_column(JSON)  # Detailed evaluation metrics
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
     # Relationships
     user: Mapped["User"] = relationship("User", back_populates="interview_records")
@@ -112,7 +112,7 @@ class UserPreferences(Base):
     difficulty_level: Mapped[str] = mapped_column(String(20), default="medium")
     daily_question_goal: Mapped[int] = mapped_column(Integer, default=5)
     notification_settings: Mapped[dict] = mapped_column(JSON, default=lambda: {})
-    updated_at: Mapped[datetime] = mapped_column(default=datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
     # Relationships
     user: Mapped["User"] = relationship("User", back_populates="preferences")
@@ -129,9 +129,9 @@ class Resume(Base):
     content_text: Mapped[str] = mapped_column(Text, nullable=False)
     projects_json: Mapped[list[dict]] = mapped_column(JSON, default=lambda: [])
     extraction_status: Mapped[str] = mapped_column(String(20), default="unknown", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
     updated_at: Mapped[datetime] = mapped_column(
-        default=datetime.now(UTC), onupdate=datetime.now(UTC)
+        default=lambda: datetime.now(UTC), onupdate=datetime.now(UTC)
     )
 
     user: Mapped["User"] = relationship("User", back_populates="resume")
@@ -151,7 +151,7 @@ class AnswerEvaluation(Base):
     keywords_covered: Mapped[list[str]] = mapped_column(JSON)  # list of keywords covered
     keywords_missed: Mapped[list[str]] = mapped_column(JSON)  # list of keywords missed
     evaluation_details: Mapped[dict] = mapped_column(JSON)  # Detailed scoring breakdown
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
 
 class NewsSource(Base):
@@ -200,7 +200,7 @@ class NewsItem(Base):
     is_processed: Mapped[bool] = mapped_column(
         Boolean, default=False
     )  # Whether AI has analyzed this
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
     # Relationships
     source: Mapped["NewsSource"] = relationship("NewsSource", back_populates="news_items")
@@ -222,7 +222,7 @@ class NewsBasedQuestion(Base):
         String(50), default="opinion"
     )  # "opinion", "technical", "behavioral"
     ai_reasoning: Mapped[str] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
     # Relationships
     news_item: Mapped["NewsItem"] = relationship("NewsItem", back_populates="generated_questions")

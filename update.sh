@@ -40,4 +40,11 @@ npm install
 npm run build
 
 echo "[5/5] Done."
+NGINX_SITE="/etc/nginx/sites-available/mockmate"
+if [[ -f "$NGINX_SITE" ]] && ! grep -q "client_max_body_size" "$NGINX_SITE"; then
+  echo ""
+  echo "WARNING: $NGINX_SITE does not set client_max_body_size (Nginx defaults to 1MB)."
+  echo "PDF resume uploads >1MB will fail with HTTP 413 until you add 'client_max_body_size 20m;'"
+  echo "inside the server { ... } block and run: nginx -t && systemctl reload nginx"
+fi
 echo "Deployment update completed successfully."

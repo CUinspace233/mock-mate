@@ -22,6 +22,7 @@ import {
   ExpandLess as CollapseIcon,
 } from "@mui/icons-material";
 import {
+  type ApiProvider,
   CreativityLevel,
   type CodeQuestionMode,
   Difficulty,
@@ -49,6 +50,8 @@ interface PracticeSetupPanelProps {
   onQuestionCreativityChange: (creativity: CreativityLevel) => void;
   codeQuestionMode: CodeQuestionMode;
   onCodeQuestionModeChange: (mode: CodeQuestionMode) => void;
+  apiProvider: ApiProvider;
+  onApiProviderChange: (provider: ApiProvider) => void;
   openaiModel: string;
   onOpenaiModelChange: (model: string) => void;
   availableModels: string[];
@@ -59,6 +62,18 @@ interface PracticeSetupPanelProps {
   onJobDescriptionChange: (description: string) => void;
   mode?: "chat" | "resume";
 }
+
+const providerLabels: Record<ApiProvider, string> = {
+  openai: "OpenAI",
+  deepseek: "DeepSeek",
+  gemini: "Gemini",
+};
+
+const providerKeyPlaceholders: Record<ApiProvider, string> = {
+  openai: "sk-...",
+  deepseek: "sk-...",
+  gemini: "AIza...",
+};
 
 const apiStatusLabel: Record<ApiKeyStatus, string> = {
   valid: "API ready",
@@ -105,6 +120,8 @@ export default function PracticeSetupPanel({
   onQuestionCreativityChange,
   codeQuestionMode,
   onCodeQuestionModeChange,
+  apiProvider,
+  onApiProviderChange,
   openaiModel,
   onOpenaiModelChange,
   availableModels,
@@ -201,6 +218,9 @@ export default function PracticeSetupPanel({
           )}
           <Chip size="sm" variant="soft" color="neutral">
             {languageLabels[language] || language}
+          </Chip>
+          <Chip size="sm" variant="soft" color="neutral">
+            {providerLabels[apiProvider]}
           </Chip>
           <Chip size="sm" variant="soft" color="neutral">
             {modelSummaryLabel}
@@ -414,6 +434,19 @@ export default function PracticeSetupPanel({
               </Stack>
 
               <Stack spacing={0.5}>
+                {fieldLabel("Provider")}
+                <Select
+                  size="sm"
+                  value={apiProvider}
+                  onChange={(_, value) => value && onApiProviderChange(value as ApiProvider)}
+                >
+                  <Option value="openai">OpenAI</Option>
+                  <Option value="deepseek">DeepSeek</Option>
+                  <Option value="gemini">Gemini</Option>
+                </Select>
+              </Stack>
+
+              <Stack spacing={0.5}>
                 {fieldLabel("Model")}
                 <Select
                   size="sm"
@@ -438,9 +471,9 @@ export default function PracticeSetupPanel({
             </Box>
 
             <Stack spacing={0.75}>
-              {fieldLabel("OpenAI API key")}
+              {fieldLabel(`${providerLabels[apiProvider]} API key`)}
               <Input
-                placeholder="sk-..."
+                placeholder={providerKeyPlaceholders[apiProvider]}
                 value={displayApiKey}
                 onChange={(event) => onApiKeyChange(event.target.value)}
                 type="password"

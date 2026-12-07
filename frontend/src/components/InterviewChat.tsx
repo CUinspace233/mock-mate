@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import axios from "axios";
 import {
   Box,
   Typography,
@@ -23,6 +24,7 @@ import {
   saveInterviewRecord,
 } from "../api/api";
 import {
+  type ApiProvider,
   type EvaluateAnswerResponse,
   type GenerateQuestionRequest,
   type ConversationEntry,
@@ -58,6 +60,7 @@ interface InterviewChatProps {
   onPresetQuestionUsed?: () => void;
   questionType: QuestionType;
   openaiApiKey: string;
+  apiProvider: ApiProvider;
   questionCountTarget: number;
   currentQuestionNumber: number;
   onQuestionNumberIncrement: () => void;
@@ -89,6 +92,7 @@ export default function InterviewChat({
   onPresetQuestionUsed,
   questionType,
   openaiApiKey,
+  apiProvider,
   questionCountTarget,
   currentQuestionNumber,
   onQuestionNumberIncrement,
@@ -172,7 +176,7 @@ export default function InterviewChat({
         question_type: questionType,
         user_id: user_id,
         openai_api_key: openaiApiKey,
-        ...openaiModelPayload(openaiModel),
+        ...openaiModelPayload(openaiModel, apiProvider),
         creativity: questionCreativity,
         code_question_mode: codeQuestionMode,
         is_last_question: currentQuestionNumber + 1 >= questionCountTarget,
@@ -261,7 +265,7 @@ export default function InterviewChat({
           question_type: questionType,
           user_id: user_id,
           openai_api_key: openaiApiKey,
-          ...openaiModelPayload(openaiModel),
+          ...openaiModelPayload(openaiModel, apiProvider),
           creativity: questionCreativity,
           code_question_mode: codeQuestionMode,
           is_last_question: currentQuestionNumber + 1 >= questionCountTarget,
@@ -345,6 +349,7 @@ export default function InterviewChat({
     setAwaitingAnswer,
     questionType,
     openaiApiKey,
+    apiProvider,
     openaiModel,
     questionCreativity,
     codeQuestionMode,
@@ -458,7 +463,7 @@ export default function InterviewChat({
         conversation_history: history,
         session_id: sessionIdRef.current || undefined,
         openai_api_key: openaiApiKey,
-        ...openaiModelPayload(openaiModel),
+        ...openaiModelPayload(openaiModel, apiProvider),
         ...jobDescriptionPayload,
       });
     } else {
@@ -468,7 +473,7 @@ export default function InterviewChat({
         user_id: user_id,
         answer: answer,
         openai_api_key: openaiApiKey,
-        ...openaiModelPayload(openaiModel),
+        ...openaiModelPayload(openaiModel, apiProvider),
         ...jobDescriptionPayload,
       });
     }
@@ -548,7 +553,7 @@ export default function InterviewChat({
         difficulty: selectedDifficulty,
         user_id: user_id,
         openai_api_key: openaiApiKey,
-        ...openaiModelPayload(openaiModel),
+        ...openaiModelPayload(openaiModel, apiProvider),
         creativity: questionCreativity,
         code_question_mode: codeQuestionMode,
         language,
@@ -683,7 +688,7 @@ export default function InterviewChat({
 
   const handleStartNewQuestion = async () => {
     if (!openaiApiKey.trim()) {
-      setError("Please enter your OpenAI API key in Setup before generating a question.");
+      setError("Please enter your API key in Setup before generating a question.");
       return;
     }
 
@@ -699,7 +704,23 @@ export default function InterviewChat({
     }
 
     hasInitialized.current = true;
-    await onInterviewStart();
+    try {
+      await onInterviewStart();
+    } catch (err: unknown) {
+      hasInitialized.current = false;
+      if (axios.isAxiosError(err)) {
+        if (err.response?.status === 404) {
+          setError("User session is invalid or expired. Please log out and log back in.");
+        } else {
+          const detail =
+            typeof err.response?.data?.detail === "string" ? err.response.data.detail : "";
+          setError(detail || err.message || "Failed to start interview session.");
+        }
+      } else {
+        setError(err instanceof Error ? err.message : "Failed to start interview session.");
+      }
+      return;
+    }
     generateQuestion();
   };
 

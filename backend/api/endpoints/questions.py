@@ -831,7 +831,9 @@ async def generate_question(
         )
     except APIStatusError as e:
         raise HTTPException(
-            status_code=e.status_code if 400 <= e.status_code < 600 else status.HTTP_502_BAD_GATEWAY,
+            status_code=(
+                e.status_code if 400 <= e.status_code < 600 else status.HTTP_502_BAD_GATEWAY
+            ),
             detail=f"LLM provider error: {e.message}",
         )
     except Exception as e:

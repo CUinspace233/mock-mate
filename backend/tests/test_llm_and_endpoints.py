@@ -33,7 +33,9 @@ class ProviderResolutionAndModelFilteringTests(unittest.TestCase):
     def test_resolve_provider_priority(self):
         self.assertEqual(resolve_provider("deepseek", "gpt-6.2-sol", "AIza123"), PROVIDER_DEEPSEEK)
         self.assertEqual(resolve_provider(None, "deepseek-flash", "sk-123"), PROVIDER_DEEPSEEK)
-        self.assertEqual(resolve_provider(None, "models/gemini-4-carbon", "sk-123"), PROVIDER_GEMINI)
+        self.assertEqual(
+            resolve_provider(None, "models/gemini-4-carbon", "sk-123"), PROVIDER_GEMINI
+        )
         self.assertEqual(resolve_provider(None, None, "AIzaSyTestKey"), PROVIDER_GEMINI)
         self.assertEqual(resolve_provider(None, "gpt-6.2-sol", "sk-proj-123"), PROVIDER_OPENAI)
 
@@ -126,7 +128,9 @@ class UnifiedLlmInvocationTests(unittest.TestCase):
     def test_openai_retries_without_sampling_params_on_400(self, mock_create_client):
         mock_client = MagicMock()
         mock_client.responses.create.side_effect = [
-            _make_bad_request("Unsupported parameter: 'temperature' is not supported with this model"),
+            _make_bad_request(
+                "Unsupported parameter: 'temperature' is not supported with this model"
+            ),
             SimpleNamespace(output_text="What is MVCC?"),
         ]
         mock_create_client.return_value = mock_client
@@ -154,7 +158,11 @@ class UnifiedLlmInvocationTests(unittest.TestCase):
         chunks = [
             SimpleNamespace(
                 id="chatcmpl-1",
-                choices=[SimpleNamespace(delta=SimpleNamespace(content=None, reasoning_content="thinking..."))],
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content=None, reasoning_content="thinking...")
+                    )
+                ],
             ),
             SimpleNamespace(
                 id="chatcmpl-1",
@@ -217,7 +225,11 @@ class UnifiedLlmInvocationTests(unittest.TestCase):
         mock_client.chat.completions.create.side_effect = [
             _make_bad_request("response_format json_schema strict is not supported"),
             SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content='```json\n{"projects": []}\n```'))]
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content='```json\n{"projects": []}\n```')
+                    )
+                ]
             ),
         ]
         mock_create_client.return_value = mock_client
@@ -297,7 +309,9 @@ class SessionAndResumeEndpointTests(unittest.TestCase):
                 [
                     SimpleNamespace(
                         id="gem-1",
-                        choices=[SimpleNamespace(delta=SimpleNamespace(content="Explain attention."))],
+                        choices=[
+                            SimpleNamespace(delta=SimpleNamespace(content="Explain attention."))
+                        ],
                     )
                 ]
             ),
@@ -341,7 +355,11 @@ class SessionAndResumeEndpointTests(unittest.TestCase):
             async for chunk in _sse_event_stream(
                 "q-1",
                 state,
-                lambda content, resp_id: {"question_id": "q-1", "content": content, "response_id": resp_id},
+                lambda content, resp_id: {
+                    "question_id": "q-1",
+                    "content": content,
+                    "response_id": resp_id,
+                },
                 heartbeat_interval=0.05,
             ):
                 events.append(chunk)

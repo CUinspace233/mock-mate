@@ -266,10 +266,9 @@ def _next_chat_retry_kwargs(kwargs: dict[str, Any], exc: BadRequestError) -> dic
         next_kwargs.pop("temperature", None)
         next_kwargs.pop("top_p", None)
         changed = True
-    if (
-        next_kwargs.get("response_format", {}).get("type") == "json_schema"
-        and _is_json_schema_error(exc)
-    ):
+    if next_kwargs.get("response_format", {}).get(
+        "type"
+    ) == "json_schema" and _is_json_schema_error(exc):
         next_kwargs["response_format"] = {"type": "json_object"}
         changed = True
 
@@ -305,9 +304,7 @@ def _build_openai_responses_kwargs(
     store: bool | None = None,
 ) -> dict[str, Any]:
     disallows_sampling = _openai_disallows_sampling(model)
-    effective_max_tokens = (
-        max(max_output_tokens, 2048) if disallows_sampling else max_output_tokens
-    )
+    effective_max_tokens = max(max_output_tokens, 2048) if disallows_sampling else max_output_tokens
     kwargs: dict[str, Any] = {
         "model": model,
         "instructions": instructions,
@@ -442,11 +439,16 @@ def _stream_openai_responses(
         if _is_sampling_param_error(exc) and (
             "temperature" in create_kwargs or "top_p" in create_kwargs
         ):
-            logger.info("Retrying OpenAI stream without sampling parameters for model %s", create_kwargs.get("model"))
+            logger.info(
+                "Retrying OpenAI stream without sampling parameters for model %s",
+                create_kwargs.get("model"),
+            )
             retry_kwargs = {
                 k: v for k, v in create_kwargs.items() if k not in {"temperature", "top_p"}
             }
-            retry_kwargs["max_output_tokens"] = max(int(retry_kwargs.get("max_output_tokens", 500)), 2048)
+            retry_kwargs["max_output_tokens"] = max(
+                int(retry_kwargs.get("max_output_tokens", 500)), 2048
+            )
             return _run(retry_kwargs)
         raise
 
@@ -527,7 +529,9 @@ def generate_text(
                 retry_kwargs = {
                     k: v for k, v in create_kwargs.items() if k not in {"temperature", "top_p"}
                 }
-                retry_kwargs["max_output_tokens"] = max(int(retry_kwargs.get("max_output_tokens", 500)), 2048)
+                retry_kwargs["max_output_tokens"] = max(
+                    int(retry_kwargs.get("max_output_tokens", 500)), 2048
+                )
                 response = client.responses.create(**retry_kwargs)
             else:
                 raise
@@ -596,7 +600,9 @@ async def agenerate_text(
                 retry_kwargs = {
                     k: v for k, v in create_kwargs.items() if k not in {"temperature", "top_p"}
                 }
-                retry_kwargs["max_output_tokens"] = max(int(retry_kwargs.get("max_output_tokens", 500)), 2048)
+                retry_kwargs["max_output_tokens"] = max(
+                    int(retry_kwargs.get("max_output_tokens", 500)), 2048
+                )
                 response = await client.responses.create(**retry_kwargs)
             else:
                 raise
@@ -658,9 +664,11 @@ def generate_json(
             model=resolved_model,
             instructions=instructions,
             prompt=prompt,
-            max_output_tokens=max(max_output_tokens, 3000)
-            if _openai_disallows_sampling(resolved_model)
-            else max_output_tokens,
+            max_output_tokens=(
+                max(max_output_tokens, 3000)
+                if _openai_disallows_sampling(resolved_model)
+                else max_output_tokens
+            ),
             temperature=temperature,
             reasoning_effort=reasoning_effort,
             text_format=text_format,
@@ -674,7 +682,9 @@ def generate_json(
                 retry_kwargs = {
                     k: v for k, v in create_kwargs.items() if k not in {"temperature", "top_p"}
                 }
-                retry_kwargs["max_output_tokens"] = max(int(retry_kwargs.get("max_output_tokens", 2000)), 3000)
+                retry_kwargs["max_output_tokens"] = max(
+                    int(retry_kwargs.get("max_output_tokens", 2000)), 3000
+                )
                 response = client.responses.create(**retry_kwargs)
             else:
                 raise

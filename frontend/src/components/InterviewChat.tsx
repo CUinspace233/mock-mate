@@ -168,6 +168,7 @@ export default function InterviewChat({
     setIsLoading(true);
     setError("");
     const currentPlaceholderId = `temp-question-${Date.now()}`;
+    let streamInitialized = false;
 
     try {
       const req: GenerateQuestionRequest = {
@@ -211,9 +212,7 @@ export default function InterviewChat({
           );
         },
         () => {
-          // init event received — question_id is available but we don't change
-          // the placeholder ID here to avoid race conditions with delta updates.
-          // The real ID will be set when the final event arrives.
+          streamInitialized = true;
         },
       );
 
@@ -257,7 +256,21 @@ export default function InterviewChat({
         setIsInFollowUpMode(true);
       }
     } catch (err: unknown) {
-      // Fallback to non-streaming API
+      // If the SSE stream already initialized on the server, do not blindly fire a
+      // duplicate non-streaming request to the same model (e.g. after a proxy timeout).
+      if (streamInitialized) {
+        setMessages((prev) =>
+          prev.filter((m) => m.id !== currentPlaceholderId && !m.id.startsWith("temp-question-")),
+        );
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Question stream was interrupted. Please try again.",
+        );
+        return;
+      }
+
+      // Fallback to non-streaming API only when streaming could not start
       try {
         const req: GenerateQuestionRequest = {
           position: selectedPosition,

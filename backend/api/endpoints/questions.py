@@ -285,6 +285,53 @@ async def _bg_flush_task(question_id: str, state: _GenerationState):
             logger.exception("Failed to mark question %s as interrupted", question_id)
 
 
+SSE_HEARTBEAT_INTERVAL_SECONDS = 15.0
+
+
+async def _sse_event_stream(
+    question_id: str,
+    state: _GenerationState,
+    build_final_payload,
+    heartbeat_interval: float = SSE_HEARTBEAT_INTERVAL_SECONDS,
+):
+    """Yield SSE events for a streaming question with periodic keep-alive heartbeats.
+
+    Emits `: keep-alive` SSE comment frames when waiting for deltas so reverse proxies
+    such as Cloudflare (~100s idle timeout) and Nginx do not drop the connection while
+    reasoning models are thinking.
+    """
+    yield f"event: init\ndata: {json.dumps({'question_id': question_id})}\n\n"
+
+    cursor = 0
+    last_yield = time.monotonic()
+    while True:
+        new_deltas, cursor = state.get_new_deltas(cursor)
+        if new_deltas:
+            for delta in new_deltas:
+                yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
+            last_yield = time.monotonic()
+
+        content, done, error, response_id = state.snapshot()
+        if done:
+            new_deltas, cursor = state.get_new_deltas(cursor)
+            for delta in new_deltas:
+                yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
+
+            if error:
+                yield f"event: error\ndata: {json.dumps({'error': error})}\n\n"
+            else:
+                final = build_final_payload(content.strip(), response_id)
+                yield f"event: final\ndata: {json.dumps(final)}\n\n"
+            yield "event: end\ndata: {}\n\n"
+            break
+
+        if time.monotonic() - last_yield >= heartbeat_interval:
+            yield ": keep-alive\n\n"
+            last_yield = time.monotonic()
+
+        await asyncio.sleep(0.05)
+
+
 # ---------------------------------------------------------------------------
 # AI question generation (non-streaming)
 # ---------------------------------------------------------------------------
@@ -413,42 +460,23 @@ async def generate_question_stream(
     # Start background flush task (survives SSE disconnect)
     asyncio.create_task(_bg_flush_task(question_id, state))
 
-    # SSE generator: reads from shared state, yields to client
-    async def sse_iter():
-        yield f"event: init\ndata: {json.dumps({'question_id': question_id})}\n\n"
-
-        cursor = 0
-        while True:
-            new_deltas, cursor = state.get_new_deltas(cursor)
-            for delta in new_deltas:
-                yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
-
-            content, done, error, response_id = state.snapshot()
-            if done:
-                new_deltas, cursor = state.get_new_deltas(cursor)
-                for delta in new_deltas:
-                    yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
-
-                if error:
-                    yield f"event: error\ndata: {json.dumps({'error': error})}\n\n"
-                else:
-                    final = {
-                        "question_id": question_id,
-                        "content": content.strip(),
-                        "position": req.position,
-                        "difficulty": req.difficulty or "easy",
-                        "question_type": req.question_type,
-                        "expected_keywords": ["technical", "explanation", "examples"],
-                        "created_at": created_at.isoformat(),
-                        "response_id": response_id,
-                    }
-                    yield f"event: final\ndata: {json.dumps(final)}\n\n"
-                yield "event: end\ndata: {}\n\n"
-                break
-
-            await asyncio.sleep(0.05)
-
-    return StreamingResponse(sse_iter(), media_type="text/event-stream")
+    return StreamingResponse(
+        _sse_event_stream(
+            question_id,
+            state,
+            lambda final_content, response_id: {
+                "question_id": question_id,
+                "content": final_content,
+                "position": req.position,
+                "difficulty": req.difficulty or "easy",
+                "question_type": req.question_type,
+                "expected_keywords": ["technical", "explanation", "examples"],
+                "created_at": created_at.isoformat(),
+                "response_id": response_id,
+            },
+        ),
+        media_type="text/event-stream",
+    )
 
 
 @router.post("/generate/followup/stream")
@@ -519,43 +547,25 @@ async def generate_followup_stream(
 
     asyncio.create_task(_bg_flush_task(question_id, state))
 
-    async def sse_iter():
-        yield f"event: init\ndata: {json.dumps({'question_id': question_id})}\n\n"
-
-        cursor = 0
-        while True:
-            new_deltas, cursor = state.get_new_deltas(cursor)
-            for delta in new_deltas:
-                yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
-
-            content, done, error, response_id = state.snapshot()
-            if done:
-                new_deltas, cursor = state.get_new_deltas(cursor)
-                for delta in new_deltas:
-                    yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
-
-                if error:
-                    yield f"event: error\ndata: {json.dumps({'error': error})}\n\n"
-                else:
-                    final = {
-                        "question_id": question_id,
-                        "content": content.strip(),
-                        "position": req.position,
-                        "difficulty": req.difficulty or "medium",
-                        "question_type": QuestionType.TECHNICAL,
-                        "expected_keywords": ["depth", "understanding", "follow-up"],
-                        "created_at": created_at.isoformat(),
-                        "response_id": response_id,
-                        "is_follow_up": True,
-                        "follow_up_number": req.follow_up_number,
-                    }
-                    yield f"event: final\ndata: {json.dumps(final)}\n\n"
-                yield "event: end\ndata: {}\n\n"
-                break
-
-            await asyncio.sleep(0.05)
-
-    return StreamingResponse(sse_iter(), media_type="text/event-stream")
+    return StreamingResponse(
+        _sse_event_stream(
+            question_id,
+            state,
+            lambda final_content, response_id: {
+                "question_id": question_id,
+                "content": final_content,
+                "position": req.position,
+                "difficulty": req.difficulty or "medium",
+                "question_type": QuestionType.TECHNICAL,
+                "expected_keywords": ["depth", "understanding", "follow-up"],
+                "created_at": created_at.isoformat(),
+                "response_id": response_id,
+                "is_follow_up": True,
+                "follow_up_number": req.follow_up_number,
+            },
+        ),
+        media_type="text/event-stream",
+    )
 
 
 @router.post("/generate/resume/stream")
@@ -629,40 +639,23 @@ async def generate_resume_question_stream(
     thread.start()
     asyncio.create_task(_bg_flush_task(question_id, state))
 
-    async def sse_iter():
-        yield f"event: init\ndata: {json.dumps({'question_id': question_id})}\n\n"
-        cursor = 0
-        while True:
-            new_deltas, cursor = state.get_new_deltas(cursor)
-            for delta in new_deltas:
-                yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
-
-            content, done, error, response_id = state.snapshot()
-            if done:
-                new_deltas, cursor = state.get_new_deltas(cursor)
-                for delta in new_deltas:
-                    yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
-
-                if error:
-                    yield f"event: error\ndata: {json.dumps({'error': error})}\n\n"
-                else:
-                    final = {
-                        "question_id": question_id,
-                        "content": content.strip(),
-                        "position": req.position,
-                        "difficulty": req.difficulty or "medium",
-                        "question_type": QuestionType.TECHNICAL,
-                        "expected_keywords": keywords,
-                        "created_at": created_at.isoformat(),
-                        "response_id": response_id,
-                    }
-                    yield f"event: final\ndata: {json.dumps(final)}\n\n"
-                yield "event: end\ndata: {}\n\n"
-                break
-
-            await asyncio.sleep(0.05)
-
-    return StreamingResponse(sse_iter(), media_type="text/event-stream")
+    return StreamingResponse(
+        _sse_event_stream(
+            question_id,
+            state,
+            lambda final_content, response_id: {
+                "question_id": question_id,
+                "content": final_content,
+                "position": req.position,
+                "difficulty": req.difficulty or "medium",
+                "question_type": QuestionType.TECHNICAL,
+                "expected_keywords": keywords,
+                "created_at": created_at.isoformat(),
+                "response_id": response_id,
+            },
+        ),
+        media_type="text/event-stream",
+    )
 
 
 @router.post("/generate/resume/followup/stream")
@@ -751,41 +744,24 @@ async def generate_resume_followup_stream(
     thread.start()
     asyncio.create_task(_bg_flush_task(question_id, state))
 
-    async def sse_iter():
-        yield f"event: init\ndata: {json.dumps({'question_id': question_id})}\n\n"
-        cursor = 0
-        while True:
-            new_deltas, cursor = state.get_new_deltas(cursor)
-            for delta in new_deltas:
-                yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
-
-            content, done, error, response_id = state.snapshot()
-            if done:
-                new_deltas, cursor = state.get_new_deltas(cursor)
-                for delta in new_deltas:
-                    yield f"event: content\ndata: {json.dumps({'delta': delta})}\n\n"
-
-                if error:
-                    yield f"event: error\ndata: {json.dumps({'error': error})}\n\n"
-                else:
-                    final = {
-                        "question_id": question_id,
-                        "content": content.strip(),
-                        "position": req.position,
-                        "difficulty": req.difficulty or "medium",
-                        "question_type": QuestionType.TECHNICAL,
-                        "expected_keywords": keywords,
-                        "created_at": created_at.isoformat(),
-                        "response_id": response_id,
-                        "is_follow_up": True,
-                    }
-                    yield f"event: final\ndata: {json.dumps(final)}\n\n"
-                yield "event: end\ndata: {}\n\n"
-                break
-
-            await asyncio.sleep(0.05)
-
-    return StreamingResponse(sse_iter(), media_type="text/event-stream")
+    return StreamingResponse(
+        _sse_event_stream(
+            question_id,
+            state,
+            lambda final_content, response_id: {
+                "question_id": question_id,
+                "content": final_content,
+                "position": req.position,
+                "difficulty": req.difficulty or "medium",
+                "question_type": QuestionType.TECHNICAL,
+                "expected_keywords": keywords,
+                "created_at": created_at.isoformat(),
+                "response_id": response_id,
+                "is_follow_up": True,
+            },
+        ),
+        media_type="text/event-stream",
+    )
 
 
 # ---------------------------------------------------------------------------

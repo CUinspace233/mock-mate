@@ -84,6 +84,7 @@ class ProviderResolutionAndModelFilteringTests(unittest.TestCase):
             "models/gemini-2.5-pro",
             "models/gemini-3.8-flash",
             "models/gemini-4-carbon",
+            "models/gemini-deep-research-pro",
             "models/gemini-embedding-2",
             "models/imagen-3.0-generate-002",
             "models/gemini-2.5-flash-tts",
@@ -286,6 +287,71 @@ class SessionAndResumeEndpointTests(unittest.TestCase):
                 )
             )
         self.assertEqual(ctx.exception.status_code, 413)
+
+    @patch("utility.llm.create_client")
+    def test_gemini_stream_passes_low_reasoning_effort_and_retries_on_400(self, mock_create_client):
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.side_effect = [
+            _make_bad_request("Unsupported parameter: reasoning_effort is not supported"),
+            iter(
+                [
+                    SimpleNamespace(
+                        id="gem-1",
+                        choices=[SimpleNamespace(delta=SimpleNamespace(content="Explain attention."))],
+                    )
+                ]
+            ),
+        ]
+        mock_create_client.return_value = mock_client
+
+        deltas: list[str] = []
+        content, resp_id = stream_text(
+            api_key="AIzaTest",
+            api_provider=PROVIDER_GEMINI,
+            model="gemini-4-carbon",
+            instructions="Interviewer",
+            prompt="Ask",
+            max_output_tokens=500,
+            on_delta=deltas.append,
+        )
+
+        self.assertEqual(content, "Explain attention.")
+        self.assertEqual(deltas, ["Explain attention."])
+        self.assertEqual(resp_id, "gem-1")
+        self.assertEqual(mock_client.chat.completions.create.call_count, 2)
+        first_kwargs = mock_client.chat.completions.create.call_args_list[0].kwargs
+        second_kwargs = mock_client.chat.completions.create.call_args_list[1].kwargs
+        self.assertEqual(first_kwargs.get("reasoning_effort"), "low")
+        self.assertNotIn("reasoning_effort", second_kwargs)
+
+    def test_sse_event_stream_emits_keepalive_heartbeat_while_waiting(self):
+        from api.endpoints.questions import _GenerationState, _sse_event_stream
+
+        state = _GenerationState()
+
+        async def _collect():
+            events: list[str] = []
+
+            async def _finish_later():
+                await asyncio.sleep(0.12)
+                state.add_delta("Hello?")
+                state.mark_done("Hello?", "resp-1")
+
+            asyncio.create_task(_finish_later())
+            async for chunk in _sse_event_stream(
+                "q-1",
+                state,
+                lambda content, resp_id: {"question_id": "q-1", "content": content, "response_id": resp_id},
+                heartbeat_interval=0.05,
+            ):
+                events.append(chunk)
+            return events
+
+        events = asyncio.run(_collect())
+        self.assertTrue(events[0].startswith("event: init"))
+        self.assertIn(": keep-alive\n\n", events)
+        self.assertTrue(any(e.startswith("event: final") for e in events))
+        self.assertEqual(events[-1], "event: end\ndata: {}\n\n")
 
 
 if __name__ == "__main__":

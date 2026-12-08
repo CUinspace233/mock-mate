@@ -75,6 +75,7 @@ _GEMINI_EXCLUDED_KEYWORDS = (
     "live",
     "robotics",
     "computer-use",
+    "deep-research",
     "image",
     "vision",
     "tuning",
@@ -239,11 +240,40 @@ def _is_sampling_param_error(exc: Exception) -> bool:
     )
 
 
+def _is_reasoning_param_error(exc: Exception) -> bool:
+    if not isinstance(exc, BadRequestError):
+        return False
+    msg = str(exc).lower()
+    return any(token in msg for token in ("reasoning_effort", "reasoning", "thinking"))
+
+
 def _is_json_schema_error(exc: Exception) -> bool:
     if not isinstance(exc, BadRequestError):
         return False
     msg = str(exc).lower()
     return any(token in msg for token in ("response_format", "json_schema", "strict"))
+
+
+def _next_chat_retry_kwargs(kwargs: dict[str, Any], exc: BadRequestError) -> dict[str, Any] | None:
+    """Return downgraded Chat Completions kwargs when a model rejects optional parameters."""
+    next_kwargs = dict(kwargs)
+    changed = False
+
+    if "reasoning_effort" in next_kwargs and _is_reasoning_param_error(exc):
+        next_kwargs.pop("reasoning_effort", None)
+        changed = True
+    if ("temperature" in next_kwargs or "top_p" in next_kwargs) and _is_sampling_param_error(exc):
+        next_kwargs.pop("temperature", None)
+        next_kwargs.pop("top_p", None)
+        changed = True
+    if (
+        next_kwargs.get("response_format", {}).get("type") == "json_schema"
+        and _is_json_schema_error(exc)
+    ):
+        next_kwargs["response_format"] = {"type": "json_object"}
+        changed = True
+
+    return next_kwargs if changed else None
 
 
 def _strip_markdown_fences(text: str) -> str:
@@ -308,6 +338,36 @@ def _build_chat_messages(instructions: str, prompt: str) -> list[dict[str, str]]
     return messages
 
 
+def _build_chat_completions_kwargs(
+    *,
+    model: str,
+    instructions: str,
+    prompt: str,
+    max_tokens: int,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    reasoning_effort: str | None = "low",
+    stream: bool = False,
+    response_format: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": _build_chat_messages(instructions, prompt),
+        "max_tokens": max_tokens,
+    }
+    if stream:
+        kwargs["stream"] = True
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    if top_p is not None:
+        kwargs["top_p"] = top_p
+    if reasoning_effort:
+        kwargs["reasoning_effort"] = reasoning_effort
+    if response_format is not None:
+        kwargs["response_format"] = response_format
+    return kwargs
+
+
 def stream_text(
     *,
     api_key: str,
@@ -338,17 +398,16 @@ def stream_text(
         )
         return _stream_openai_responses(client, create_kwargs, on_delta)
 
-    chat_kwargs: dict[str, Any] = {
-        "model": resolved_model,
-        "messages": _build_chat_messages(instructions, prompt),
-        "max_tokens": max(max_output_tokens, 2048),
-        "stream": True,
-    }
-    if temperature is not None:
-        chat_kwargs["temperature"] = temperature
-    if top_p is not None:
-        chat_kwargs["top_p"] = top_p
-
+    chat_kwargs = _build_chat_completions_kwargs(
+        model=resolved_model,
+        instructions=instructions,
+        prompt=prompt,
+        max_tokens=max(max_output_tokens, 2048),
+        temperature=temperature,
+        top_p=top_p,
+        reasoning_effort=reasoning_effort,
+        stream=True,
+    )
     return _stream_chat_completions(client, chat_kwargs, on_delta)
 
 
@@ -414,18 +473,20 @@ def _stream_chat_completions(
                 on_delta(text_delta)
         return content, response_id
 
-    try:
-        return _run(chat_kwargs)
-    except BadRequestError as exc:
-        if _is_sampling_param_error(exc) and (
-            "temperature" in chat_kwargs or "top_p" in chat_kwargs
-        ):
-            logger.info("Retrying chat stream without sampling parameters for model %s", chat_kwargs.get("model"))
-            retry_kwargs = {
-                k: v for k, v in chat_kwargs.items() if k not in {"temperature", "top_p"}
-            }
-            return _run(retry_kwargs)
-        raise
+    current_kwargs = chat_kwargs
+    for _ in range(3):
+        try:
+            return _run(current_kwargs)
+        except BadRequestError as exc:
+            retry_kwargs = _next_chat_retry_kwargs(current_kwargs, exc)
+            if retry_kwargs is None:
+                raise
+            logger.info(
+                "Retrying chat stream with downgraded parameters for model %s",
+                current_kwargs.get("model"),
+            )
+            current_kwargs = retry_kwargs
+    return _run(current_kwargs)
 
 
 def generate_text(
@@ -472,28 +533,27 @@ def generate_text(
                 raise
         return (response.output_text or "").strip()
 
-    chat_kwargs: dict[str, Any] = {
-        "model": resolved_model,
-        "messages": _build_chat_messages(instructions, prompt),
-        "max_tokens": max(max_output_tokens, 2048),
-    }
-    if temperature is not None:
-        chat_kwargs["temperature"] = temperature
-    if top_p is not None:
-        chat_kwargs["top_p"] = top_p
-
-    try:
-        response = client.chat.completions.create(**chat_kwargs)
-    except BadRequestError as exc:
-        if _is_sampling_param_error(exc) and (
-            "temperature" in chat_kwargs or "top_p" in chat_kwargs
-        ):
-            retry_kwargs = {
-                k: v for k, v in chat_kwargs.items() if k not in {"temperature", "top_p"}
-            }
-            response = client.chat.completions.create(**retry_kwargs)
-        else:
-            raise
+    current_kwargs = _build_chat_completions_kwargs(
+        model=resolved_model,
+        instructions=instructions,
+        prompt=prompt,
+        max_tokens=max(max_output_tokens, 2048),
+        temperature=temperature,
+        top_p=top_p,
+        reasoning_effort=reasoning_effort,
+    )
+    response = None
+    for _ in range(3):
+        try:
+            response = client.chat.completions.create(**current_kwargs)
+            break
+        except BadRequestError as exc:
+            retry_kwargs = _next_chat_retry_kwargs(current_kwargs, exc)
+            if retry_kwargs is None:
+                raise
+            current_kwargs = retry_kwargs
+    if response is None:
+        response = client.chat.completions.create(**current_kwargs)
     message = response.choices[0].message if response.choices else None
     return ((message.content if message else None) or "").strip()
 
@@ -542,28 +602,27 @@ async def agenerate_text(
                 raise
         return (response.output_text or "").strip()
 
-    chat_kwargs: dict[str, Any] = {
-        "model": resolved_model,
-        "messages": _build_chat_messages(instructions, prompt),
-        "max_tokens": max(max_output_tokens, 2048),
-    }
-    if temperature is not None:
-        chat_kwargs["temperature"] = temperature
-    if top_p is not None:
-        chat_kwargs["top_p"] = top_p
-
-    try:
-        response = await client.chat.completions.create(**chat_kwargs)
-    except BadRequestError as exc:
-        if _is_sampling_param_error(exc) and (
-            "temperature" in chat_kwargs or "top_p" in chat_kwargs
-        ):
-            retry_kwargs = {
-                k: v for k, v in chat_kwargs.items() if k not in {"temperature", "top_p"}
-            }
-            response = await client.chat.completions.create(**retry_kwargs)
-        else:
-            raise
+    current_kwargs = _build_chat_completions_kwargs(
+        model=resolved_model,
+        instructions=instructions,
+        prompt=prompt,
+        max_tokens=max(max_output_tokens, 2048),
+        temperature=temperature,
+        top_p=top_p,
+        reasoning_effort=reasoning_effort,
+    )
+    response = None
+    for _ in range(3):
+        try:
+            response = await client.chat.completions.create(**current_kwargs)
+            break
+        except BadRequestError as exc:
+            retry_kwargs = _next_chat_retry_kwargs(current_kwargs, exc)
+            if retry_kwargs is None:
+                raise
+            current_kwargs = retry_kwargs
+    if response is None:
+        response = await client.chat.completions.create(**current_kwargs)
     message = response.choices[0].message if response.choices else None
     return ((message.content if message else None) or "").strip()
 
@@ -579,6 +638,7 @@ def generate_json(
     max_output_tokens: int,
     temperature: float | None = 0.0,
     api_provider: str | None = None,
+    reasoning_effort: str | None = "low",
 ) -> str:
     """Generate structured JSON text across OpenAI, DeepSeek, and Gemini."""
     provider = resolve_provider(api_provider=api_provider, model=model, api_key=api_key)
@@ -602,7 +662,7 @@ def generate_json(
             if _openai_disallows_sampling(resolved_model)
             else max_output_tokens,
             temperature=temperature,
-            reasoning_effort="low",
+            reasoning_effort=reasoning_effort,
             text_format=text_format,
         )
         try:
@@ -622,16 +682,8 @@ def generate_json(
 
     # DeepSeek and Gemini use Chat Completions API.
     enriched_instructions = instructions + _schema_instruction_suffix(schema_name, json_schema)
-    chat_kwargs: dict[str, Any] = {
-        "model": resolved_model,
-        "messages": _build_chat_messages(enriched_instructions, prompt),
-        "max_tokens": max(max_output_tokens, 4096),
-    }
-    if temperature is not None:
-        chat_kwargs["temperature"] = temperature
-
-    if provider == PROVIDER_GEMINI:
-        chat_kwargs["response_format"] = {
+    response_format: dict[str, Any] = (
+        {
             "type": "json_schema",
             "json_schema": {
                 "name": schema_name,
@@ -639,33 +691,33 @@ def generate_json(
                 "schema": json_schema,
             },
         }
-    else:
-        # DeepSeek official JSON Output spec: response_format={"type": "json_object"}
-        # with "json" and schema/example in the prompt.
-        chat_kwargs["response_format"] = {"type": "json_object"}
+        if provider == PROVIDER_GEMINI
+        else {"type": "json_object"}
+    )
+    chat_kwargs = _build_chat_completions_kwargs(
+        model=resolved_model,
+        instructions=enriched_instructions,
+        prompt=prompt,
+        max_tokens=max(max_output_tokens, 4096),
+        temperature=temperature,
+        reasoning_effort=reasoning_effort,
+        response_format=response_format,
+    )
 
     def _invoke_chat(kwargs: dict[str, Any]) -> str:
-        try:
-            resp = client.chat.completions.create(**kwargs)
-        except BadRequestError as exc:
-            next_kwargs = dict(kwargs)
-            retried = False
-            if _is_sampling_param_error(exc) and (
-                "temperature" in next_kwargs or "top_p" in next_kwargs
-            ):
-                next_kwargs.pop("temperature", None)
-                next_kwargs.pop("top_p", None)
-                retried = True
-            if (
-                _is_json_schema_error(exc)
-                and next_kwargs.get("response_format", {}).get("type") == "json_schema"
-            ):
-                next_kwargs["response_format"] = {"type": "json_object"}
-                retried = True
-            if retried:
-                resp = client.chat.completions.create(**next_kwargs)
-            else:
-                raise
+        current_kwargs = kwargs
+        resp = None
+        for _ in range(3):
+            try:
+                resp = client.chat.completions.create(**current_kwargs)
+                break
+            except BadRequestError as exc:
+                retry_kwargs = _next_chat_retry_kwargs(current_kwargs, exc)
+                if retry_kwargs is None:
+                    raise
+                current_kwargs = retry_kwargs
+        if resp is None:
+            resp = client.chat.completions.create(**current_kwargs)
         msg = resp.choices[0].message if resp.choices else None
         return _strip_markdown_fences((msg.content if msg else None) or "")
 

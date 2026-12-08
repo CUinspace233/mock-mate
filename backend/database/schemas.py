@@ -71,7 +71,6 @@ class ListModelsResponse(BaseModel):
     models: list[str]
 
 
-
 # User
 class UserBase(BaseModel):
     username: str
